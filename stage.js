@@ -314,8 +314,9 @@
 
     // Congela un instante la acción para dar peso al golpe
     hitStop(ms) {
+      clearTimeout(this.stopTimer);
       this.tweens.timeScale = 0.05;
-      setTimeout(() => { this.tweens.timeScale = 1; }, ms);
+      this.stopTimer = setTimeout(() => { this.tweens.timeScale = 1; }, ms);
     }
 
     placeFighter(f, x, dir) {
@@ -505,6 +506,7 @@
       this.impactFlash(0.7);
       // Cámara lenta y acercamiento sobre el que cae: el golpe final se "saborea"
       const cam = this.cameras.main;
+      clearTimeout(this.stopTimer); // que el hit-stop del último golpe no corte la cámara lenta
       this.tweens.timeScale = 0.3;
       cam.zoomTo(1.14, 260, 'Quad.easeOut', true);
       cam.pan(this.W / 2 + (f.baseX - this.W / 2) * 0.35, this.H / 2 + 20 * this.unit, 260, 'Quad.easeOut', true);

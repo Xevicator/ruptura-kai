@@ -702,6 +702,7 @@
         rt.paused = true;
         log(`¡Lanzas el <b>Estallido Kai</b> y ${B.rival.name} responde! ¡Choque de Núcleos!`);
         await clash();
+        rt.combo$ = 0; Stage.combo(0);
         rt.paused = false; rt.next = rand(0.8, 1.2);
         rtAfterHit();
         return;
@@ -866,7 +867,7 @@
       for (const f of [p, r]) {
         if (f.broken > 0) { f.broken -= dt; if (f.broken <= 0) { f.broken = 0; f.coraza = RULES.rebuild; } }
         else if (rt.clock - (f.lastHit || 0) > RT.regenDelay) f.coraza = Math.min(f.corazaMax, f.coraza + RT.regenRate * dt);
-        if (f.burnT > 0) { f.burnT -= dt; f.nucleo -= RT.burnDps * dt; }
+        if (f.burnT > 0) { f.burnT -= dt; f.nucleo -= RT.burnDps * dt; if (f === p && rt.combo$) { rt.combo$ = 0; Stage.combo(0); } }
         if (B.rule === 'sol' && !f.broken) { f.coraza -= RT.solDrain * dt; if (f.coraza <= 0) { f.coraza = 0; f.broken = RT.brokenSec; if (f === p) B.stats.pBrokeTurn = B.stats.pBrokeTurn || 1; } }
       }
       if (rt.solFx !== undefined && (rt.solFx -= dt) <= 0) { Stage.fx('heat'); rt.solFx = 3; }
