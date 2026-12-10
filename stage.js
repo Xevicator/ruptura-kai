@@ -35,6 +35,13 @@
         speedY: { min: -260, max: -120 }, speedX: { min: -30, max: 30 }, lifespan: 500,
         scale: { start: 1, end: 0 }, alpha: { start: 0.9, end: 0 }, blendMode: 'ADD', emitting: false,
       }).setDepth(4);
+      // Polvo del suelo al embestir, frenar o caer
+      this.dust = this.add.particles(0, 0, 'dot', {
+        speedX: { min: -140, max: 140 }, speedY: { min: -70, max: -10 }, lifespan: { min: 350, max: 700 },
+        scale: { start: 0.9, end: 2.2 }, alpha: { start: 0.45, end: 0 }, tint: 0xc8b89a, emitting: false,
+      }).setDepth(2);
+      // Fotograma de impacto (oscurece un instante la escena en los golpes fuertes)
+      this.impactFrame = this.add.rectangle(0, 0, 10, 10, 0x000000, 0).setOrigin(0, 0).setDepth(5);
 
       this.hero = this.makeFighter('hero');
       this.rival = this.makeFighter('rival');
@@ -60,6 +67,7 @@
       this.placeFighter(this.hero, this.heroX, 1);
       this.placeFighter(this.rival, this.rivalX, -1);
       this.drawBackground();
+      this.impactFrame.setSize(w, h);
       if (this.ambZone) this.ambZone.setTo(-40, -40, w + 80, h + 40);
     }
 
@@ -196,10 +204,61 @@
       return f;
     }
 
+    // Respiración en guardia: el pecho se hincha (estira en alto, estrecha en ancho) y el cuerpo se mece.
+    // Cada luchador lleva su propio ritmo para que no se muevan al unísono.
     startIdle(f) {
       if (f.idle) f.idle.stop();
+      if (f.sway) f.sway.stop();
       f.body.y = 0;
-      f.idle = this.tweens.add({ targets: f.body, y: -3, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+      const bs = f.body.getData('baseScale') || 1;
+      const beat = f.id === 'hero' ? 820 : 960;
+      f.idle = this.tweens.add({ targets: f.body, y: -3, scaleY: bs * 1.022, scaleX: bs * 0.99, duration: beat, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+      f.sway = this.tweens.add({ targets: f.body, angle: { from: -1.2, to: 1.2 }, duration: beat * 1.7, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+    }
+
+    // Nube de polvo a los pies
+    dustPuff(x, n = 6) { this.dust.explode(n, x, this.groundY - 4); }
+
+    // Fotograma de impacto: la escena se oscurece 1-2 fotogramas y el golpe "estalla" encima
+    impactFlash(strength = 0.55) {
+      this.impactFrame.setFillStyle(0x000000, strength);
+      this.time.delayedCall(55, () => this.impactFrame.setFillStyle(0x000000, 0));
+    }
+
+    // Puñetazo de cámara: se acerca un poco hacia el punto del impacto y vuelve
+    cameraPunch(x, zoom) {
+      const cam = this.cameras.main;
+      cam.zoomTo(zoom, 70, 'Quad.easeOut', true);
+      cam.pan(this.W / 2 + (x - this.W / 2) * 0.12, this.H / 2, 70, 'Quad.easeOut', true);
+      this.time.delayedCall(140, () => { cam.zoomTo(1, 260, 'Quad.easeInOut', true); cam.pan(this.W / 2, this.H / 2, 260, 'Quad.easeInOut', true); });
+    }
+
+    // Aviso del rival: se echa atrás y brilla en rojo mientras dura el anillo (lectura del ataque)
+    windup(side, ms) {
+      const f = side === 'hero' ? this.hero : this.rival;
+      if (!f.body.visible || f.ko) return;
+      this.tweens.killTweensOf(f.body);
+      if (f.colors && this.hasPose(f, 'punetazo-1')) this.setPose(f, 'punetazo-1');
+      this.pose(f, 0.95, 1.04, -7, Math.min(260, ms * 0.4));
+      this.tweens.add({ targets: f.c, x: f.baseX - 14 * this.unit * f.dir, duration: Math.min(260, ms * 0.4), ease: 'Quad.out' });
+      f.body.setTint(0xff9a8a);
+      const glow = this.add.ellipse(f.baseX, this.groundY - 90 * this.unit, 120 * this.unit, 210 * this.unit, 0xff3b30, 0)
+        .setDepth(2).setBlendMode('ADD');
+      this.tweens.add({ targets: glow, fillAlpha: 0.32, duration: ms * 0.8, ease: 'Quad.in', onComplete: () => glow.destroy() });
+      this.time.delayedCall(ms, () => { if (!f.ko) f.body.clearTint(); });
+    }
+
+    // Contador de combo del jugador
+    combo(n) {
+      if (this.comboText) this.comboText.destroy();
+      if (n < 2) return;
+      const size = Math.round((30 + Math.min(n, 10) * 3) * Math.max(this.unit, 0.8));
+      const t = this.comboText = this.add.text(this.heroX, this.groundY - 230 * this.unit, `${n} GOLPES`, {
+        fontFamily: '"Bebas Neue", Impact, sans-serif', fontSize: size + 'px',
+        color: n >= 6 ? '#fde047' : '#ffffff', stroke: '#b91c1c', strokeThickness: 6,
+      }).setOrigin(0.5).setDepth(10).setScale(1.6).setAngle(-6);
+      this.tweens.add({ targets: t, scale: 1, duration: 160, ease: 'Back.out' });
+      this.tweens.add({ targets: t, alpha: 0, delay: 900, duration: 300, onComplete: () => { t.destroy(); if (this.comboText === t) this.comboText = null; } });
     }
 
     // Postura neutra: sin inclinación ni deformación
@@ -255,8 +314,9 @@
 
     // Congela un instante la acción para dar peso al golpe
     hitStop(ms) {
+      clearTimeout(this.stopTimer);
       this.tweens.timeScale = 0.05;
-      setTimeout(() => { this.tweens.timeScale = 1; }, ms);
+      this.stopTimer = setTimeout(() => { this.tweens.timeScale = 1; }, ms);
     }
 
     placeFighter(f, x, dir) {
@@ -337,11 +397,13 @@
       if (real) { this.setPose(a, kick ? 'patada' : 'punetazo'); this.pose(a, 1.04, 0.98, 3, 90); }
       else this.pose(a, 1.12, 0.94, kick ? 16 : 11, 110);
       const ghostTimer = this.time.addEvent({ delay: 35, repeat: 4, callback: () => this.ghost(a, col) });
+      this.dustPuff(a.baseX, kick ? 8 : 5);
       this.speedLines(a.baseX, a.baseX + reach * a.dir, this.groundY - 110 * this.unit, col);
       await new Promise((r) => this.tweens.add({
         targets: a.c, x: a.baseX + reach * a.dir, duration: kick ? 170 : 130, ease: 'Cubic.in', onComplete: r,
       }));
       ghostTimer.remove();
+      this.dustPuff(a.c.x + 20 * this.unit * a.dir, 4);
       if (kick) this.tweens.add({ targets: a.c, y: this.groundY - 18 * this.unit, duration: 90, yoyo: true, ease: 'Quad.out' });
       // 3) Recuperación tras el impacto (el hit-stop lo alarga)
       const rec = real && this.hasPose(a, move + '-3');
@@ -380,7 +442,9 @@
       }
       this.tweens.add({ targets: f.c, x: f.baseX - (big ? 46 : 26) * this.unit * f.dir, duration: 90, ease: 'Quad.out',
         onComplete: () => this.tweens.add({ targets: f.c, x: f.baseX, duration: 260, ease: 'Quad.inOut' }) });
-      if (big) { this.cameras.main.zoomTo(1.06, 70); this.time.delayedCall(160, () => this.cameras.main.zoomTo(1, 220)); }
+      if (big) this.impactFlash(0.55);
+      this.cameraPunch(x, big ? 1.07 : 1.025);
+      this.dustPuff(f.baseX, big ? 10 : 5);
       this.flash(f, 0xffffff);
       f.body.setTintFill(0xffffff);
       this.time.delayedCall(70, () => f.body.clearTint());
@@ -439,7 +503,17 @@
       this.tweens.killTweensOf(f.body);
       this.tweens.killTweensOf(f.c);
       this.cameras.main.flash(250, 255, 255, 255);
-      this.hitStop(160);
+      this.impactFlash(0.7);
+      // Cámara lenta y acercamiento sobre el que cae: el golpe final se "saborea"
+      const cam = this.cameras.main;
+      clearTimeout(this.stopTimer); // que el hit-stop del último golpe no corte la cámara lenta
+      this.tweens.timeScale = 0.3;
+      cam.zoomTo(1.14, 260, 'Quad.easeOut', true);
+      cam.pan(this.W / 2 + (f.baseX - this.W / 2) * 0.35, this.H / 2 + 20 * this.unit, 260, 'Quad.easeOut', true);
+      setTimeout(() => {
+        this.tweens.timeScale = 1;
+        cam.zoomTo(1, 500, 'Quad.easeInOut', true); cam.pan(this.W / 2, this.H / 2, 500, 'Quad.easeInOut', true);
+      }, 750);
       // Sale despedido hacia atrás, pero cae entero dentro de la pantalla (cuerpo tumbado ≈ 185 u)
       const lying = (this.hasPose(f, 'ko') ? 130 : 185) * this.unit + 10;
       const backX = f.dir > 0 ? Math.max(f.baseX - 110 * this.unit, lying) : Math.min(f.baseX + 110 * this.unit, this.W - lying);
@@ -448,6 +522,7 @@
         onComplete: () => {
           this.cameras.main.shake(180, 0.01);
           this.sparks.explode(10, f.c.x, this.groundY);
+          this.dustPuff(f.c.x, 16);
           this.tweens.add({ targets: f.c, y: this.groundY - 14 * this.unit, duration: 120, yoyo: true, ease: 'Quad.out' });
         } });
       if (this.hasPose(f, 'ko')) {
@@ -538,6 +613,8 @@
     guard: (side) => Stage.scene.guard(side),
     setAura: (side, l) => Stage.scene.setAura(side, l),
     ko: (side) => Stage.scene.ko(side),
+    windup: (side, ms) => { try { Stage.scene.windup(side, ms); } catch (e) { /* solo visual */ } },
+    combo: (n) => { try { Stage.scene.combo(n); } catch (e) { /* solo visual */ } },
     beamStart: () => Stage.scene.beamStart(),
     beamSet: (p) => Stage.scene.beamSet(p),
     beamEnd: () => Stage.scene.beamEnd(),

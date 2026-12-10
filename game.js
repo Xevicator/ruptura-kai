@@ -615,6 +615,7 @@
     potionCd: 3, kaiRegen: 3, chargeRate: 30, brokenSec: 3, regenDelay: 3, regenRate: 5,
     rStrike: 11, rHeavy: 24, rNucleo: 1.5,
     solDrain: 1.2, boltEvery: 10, burnDps: 3, burnSec: 3, interruptStun: 1.2, counterWin: 1.2,
+    comboStep: 0.05, comboMax: 6, comboGap: 2.2, spamWin: 1.6, spamHits: 3,
   };
   // Estilo de combate de cada rival (pesos de decisión y ritmo)
   const STYLES = {
@@ -701,6 +702,7 @@
         rt.paused = true;
         log(`¡Lanzas el <b>Estallido Kai</b> y ${B.rival.name} responde! ¡Choque de Núcleos!`);
         await clash();
+        rt.combo$ = 0; Stage.combo(0);
         rt.paused = false; rt.next = rand(0.8, 1.2);
         rtAfterHit();
         return;
@@ -731,6 +733,12 @@
     const wasGuard = r.guard;
     let scale = rt.dmgX > 0 ? 2 : 1;
     const counter = p.counterT > 0; if (counter) { scale *= 1.5; p.counterT = 0; }
+    // Combo: cada golpe seguido sin recibir daño suma +5 % (máx. +30 %); se corta si te golpean o paras 2,2 s
+    if (rt.clock - (rt.lastPHit || -9) > RT.comboGap) rt.combo$ = 0;
+    if (!wasGuard) { rt.combo$ = (rt.combo$ || 0) + 1; rt.lastPHit = rt.clock; } else rt.combo$ = 0;
+    scale *= 1 + RT.comboStep * Math.min(RT.comboMax, Math.max(0, rt.combo$ - 1));
+    Stage.combo(rt.combo$);
+    rt.presses = (rt.presses || []).filter((t) => rt.clock - t < RT.spamWin); rt.presses.push(rt.clock);
     const d = strikeOn(p, r, (kick ? RT.kick : RT.strike) * (p.tech || 1), { scale });
     r.lastHit = rt.clock;
     Stage.hit('rival', d.shown, d);
@@ -746,7 +754,9 @@
       Stage.fx('muro', 'rival'); msg += ' ♛ <b>Muro de acero:</b> ¡contraataque!';
       B.stats.sigHits = (B.stats.sigHits || 0) + 1;
       rtRivalAttack('strike', 0.45);
-    } else if (rt.style.counter && wasGuard && !r.act && Math.random() < 0.5) rtRivalAttack('strike', 0.5);
+    } else if (wasGuard && !r.act && Math.random() < (rt.style.counter ? 0.5 : 0) + (rt.presses.length >= RT.spamHits ? 0.5 * (B.rival.ai || 0.5) : 0)) {
+      msg += ' ¡Te lee y <b>contraataca</b>!'; rtRivalAttack('strike', 0.5);
+    }
     log(msg);
     rtAfterHit();
   }
@@ -760,11 +770,13 @@
   function rtRivalAttack(kind, teleOverride) {
     const { p, r } = B, rt = B.rt;
     const fast = rt.fast > 0 ? 0.75 : 1;
-    const tele = (teleOverride || (kind === 'burst' ? 1.1 : kind === 'heavy' ? rt.style.tele + 0.15 : rt.style.tele)) * fast * (rt.slowTut > 0 ? 1.6 : 1);
+    const sharp = 1.12 - 0.3 * (B.rival.ai || 0.5); // Bandido ≈ 1,0 · Abad ≈ 0,87
+    const tele = (teleOverride || (kind === 'burst' ? 1.1 : kind === 'heavy' ? rt.style.tele + 0.15 : rt.style.tele)) * sharp * fast * (rt.slowTut > 0 ? 1.6 : 1);
     if (kind === 'heavy') r.kai -= RULES.kickCost;
     if (kind === 'burst') r.kai -= RULES.burstCost;
     r.guard = false; r.charging = false;
     const ring = rtRing(tele * 1000);
+    Stage.windup('rival', tele * 1000);
     r.act = { kind, ring };
     $('r-status').textContent = kind === 'burst' ? '¡ESTALLIDO!' : '¡ATACA!'; $('r-status').className = 'status red';
     if (kind === 'burst') log(`¡${B.rival.name} prepara su <b>Estallido</b>! Esquiva, o responde con el tuyo.`);
@@ -780,10 +792,13 @@
         p.kai = Math.min(100, p.kai + 15); B.perfect++; p.counterT = RT.counterWin;
         log('¡Esquiva perfecta! <b>+15 Kai</b> y tu siguiente golpe castiga ×1,5.');
       } else {
-        const scale = (res === 'good' ? 0.5 : 1) * (rt.dmgX > 0 ? 2 : 1);
+        // Los rivales más listos pegan más fuerte (Bandido ×1,1 · Tigre ×1,4 · Abad ×1,6)
+        const scale = (res === 'good' ? 0.5 : 1) * (rt.dmgX > 0 ? 2 : 1) * (0.8 + 0.9 * (B.rival.ai || 0.5));
         const d = kind === 'burst' ? burstOn(r, p, scale) : strikeOn(r, p, kind === 'heavy' ? RT.rHeavy : RT.rStrike, { scale });
         if (d.broke) p.broken = RT.brokenSec;
         p.lastHit = rt.clock;
+        if (rt.combo$ > 1) Stage.combo(0);
+        rt.combo$ = 0;
         Stage.hit('hero', d.shown, d);
         let msg = (res === 'good' ? 'Esquiva parcial: recibes ' : 'Recibes ') + `<b>${d.shown}</b>${d.wasBroken ? ' en el Núcleo' : ' en la Coraza'}${d.blocked ? ' (bloqueado)' : ''}.`;
         if (d.broke) msg += breakMsg(p, 'Ren');
@@ -804,7 +819,7 @@
       log('♛ <b>Doble trueno:</b> ¡Voltio ataca dos veces!'); rt.combo = 1; return rtRivalAttack('strike', 0.55);
     }
     if (r.kai >= RULES.burstCost && Math.random() < 0.55 + 0.3 * smart * (p.broken ? 1 : 0)) return rtRivalAttack('burst');
-    const opts = { strike: w.strike, heavy: r.kai >= RULES.kickCost ? w.heavy * (p.broken ? 1 + smart : 1) : 0, guard: w.guard * (p.charging ? 0.2 : 1) * (r.broken ? 1 + smart : 1), charge: r.kai < 80 ? w.charge * (p.guard ? 1.5 : 1) : 0 };
+    const opts = { strike: w.strike, heavy: r.kai >= RULES.kickCost ? w.heavy * (p.broken ? 1 + smart : 1) : 0, guard: w.guard * (p.charging ? 0.2 : 1) * (r.broken ? 1 + smart : 1) * ((rt.presses || []).filter((t) => rt.clock - t < RT.spamWin).length >= RT.spamHits ? 1 + 3 * smart : 1), charge: r.kai < 80 ? w.charge * (p.guard ? 1.5 : 1) : 0 };
     if (B.rule === 'tormenta' && rt.boltT < 2.2) opts.guard += 6 * smart;
     let x = Math.random() * Object.values(opts).reduce((a, b) => a + b, 0), pick = 'strike';
     for (const [k, v] of Object.entries(opts)) { if ((x -= v) <= 0) { pick = k; break; } }
@@ -852,7 +867,7 @@
       for (const f of [p, r]) {
         if (f.broken > 0) { f.broken -= dt; if (f.broken <= 0) { f.broken = 0; f.coraza = RULES.rebuild; } }
         else if (rt.clock - (f.lastHit || 0) > RT.regenDelay) f.coraza = Math.min(f.corazaMax, f.coraza + RT.regenRate * dt);
-        if (f.burnT > 0) { f.burnT -= dt; f.nucleo -= RT.burnDps * dt; }
+        if (f.burnT > 0) { f.burnT -= dt; f.nucleo -= RT.burnDps * dt; if (f === p && rt.combo$) { rt.combo$ = 0; Stage.combo(0); } }
         if (B.rule === 'sol' && !f.broken) { f.coraza -= RT.solDrain * dt; if (f.coraza <= 0) { f.coraza = 0; f.broken = RT.brokenSec; if (f === p) B.stats.pBrokeTurn = B.stats.pBrokeTurn || 1; } }
       }
       if (rt.solFx !== undefined && (rt.solFx -= dt) <= 0) { Stage.fx('heat'); rt.solFx = 3; }
@@ -878,7 +893,7 @@
       else if (!r.act) {
         if (r.guard && (rt.rGuardT -= dt) <= 0) r.guard = false;
         if (r.charging && (rt.rChargeT -= dt) <= 0) r.charging = false;
-        if (!r.guard && !r.charging && (rt.next -= dt * (rt.fast > 0 ? 1.4 : 1)) <= 0) { rt.next = rand(...rt.style.think); rtThink(); }
+        if (!r.guard && !r.charging && (rt.next -= dt * (rt.fast > 0 ? 1.4 : 1) * (0.8 + 0.6 * (B.rival.ai || 0.5))) <= 0) { rt.next = rand(...rt.style.think); rtThink(); }
       }
       // Marcador
       const s = Math.max(0, Math.ceil(rt.time));
@@ -921,7 +936,8 @@
     $('guard-info').textContent = 'MANTÉN · ' + (B.rule === 'acero' ? '−80%' : '−60%') + ' daño';
     if (B.rule === 'sol') rt.solFx = 1;
     B.p.lastHit = B.r.lastHit = 0;
-    B.r.nucleo = B.r.nucleoMax = Math.round(B.r.nucleoMax * RT.rNucleo);
+    // Núcleo del rival ×1,5 base, más resistente cuanto más listo (Bandido ×1,5 · Abad ×1,9)
+    B.r.nucleo = B.r.nucleoMax = Math.round(B.r.nucleoMax * (RT.rNucleo - 0.3 + 0.8 * (B.rival.ai || 0.5)));
     $('turn-banner').classList.remove('enemy');
     log(`<b>${B.rival.name}</b> · estilo <b>${rt.style.name}</b>. ¡Lucha!`);
     rtBanner('¡LUCHA!', `${rt.time} segundos · estilo ${rt.style.name.toLowerCase()}`);
@@ -1152,7 +1168,7 @@
   // ---------- Prueba con jugadores (encuesta + registro local; se envía a mano o a la base del enlace) ----------
   const Prueba = (() => {
     const KEY = RITMO ? 'ruptura_prueba_ritmo' : 'ruptura_prueba_v1';
-    const VERSION = RITMO ? '2.0' : '1.6';
+    const VERSION = RITMO ? '2.1' : '1.6';
     const SURVEY_AT = (n) => n === 1 || n === 3 || n % 5 === 0;
     let T;
     let dbRef = null;
